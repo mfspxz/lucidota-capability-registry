@@ -1,0 +1,1 @@
+capreg-serve ready sock=/home/hatch/workspace/capability-registry/capreg.sock store=/home/hatch/workspace/capability-registry/registry.jsonl
