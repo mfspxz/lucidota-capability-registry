@@ -25,6 +25,41 @@ fn sha256_hex(s: &str) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Python `json.dumps(..., ensure_ascii=True)` string escaping.
+/// The registry chain of record was written with ASCII-escaped canonical
+/// JSON; serde_json emits raw UTF-8, which produced different hashes for
+/// every record containing non-ASCII text (123 of 295 records, found
+/// 2026-12-01). The verifier must reproduce the writer's canonical form
+/// byte-for-byte: short escapes for the standard controls, \uXXXX for
+/// other control chars and for ALL non-ASCII (surrogate pairs above BMP).
+fn py_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x7f => out.push(c),
+            c if (c as u32) <= 0xffff => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => {
+                let n = c as u32 - 0x10000;
+                out.push_str(&format!("\\u{:04x}\\u{:04x}", 0xd800 + (n >> 10), 0xdc00 + (n & 0x3ff)));
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Canonical JSON: sorted keys, compact separators, ASCII-escaped strings
+/// (the writer's form — see py_escape; must match src/main.rs exactly,
+/// else /audit reports hash mismatch on every non-ASCII record).
 fn canonical(v: &Value) -> String {
     match v {
         Value::Object(m) => {
@@ -32,7 +67,7 @@ fn canonical(v: &Value) -> String {
             keys.sort();
             let parts: Vec<String> = keys
                 .iter()
-                .map(|k| format!("{}:{}", serde_json::to_string(k).unwrap(), canonical(&m[*k])))
+                .map(|k| format!("{}:{}", py_escape(k), canonical(&m[*k])))
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
@@ -40,6 +75,7 @@ fn canonical(v: &Value) -> String {
             let parts: Vec<String> = a.iter().map(canonical).collect();
             format!("[{}]", parts.join(","))
         }
+        Value::String(s) => py_escape(s),
         other => serde_json::to_string(other).unwrap(),
     }
 }
